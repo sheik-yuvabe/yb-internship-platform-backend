@@ -5,6 +5,7 @@ from passlib.context import CryptContext
 
 from .models import User  # Import our User model
 from .database import engine
+from .jwt import create_access_token # Import the new function
 
 # Create a password context for hashing
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
@@ -53,5 +54,10 @@ def login_user(user: User, session: Session = Depends(get_session)):
     if not verify_password(user.hashed_password, db_user.hashed_password):
         raise HTTPException(status_code=400, detail="Incorrect email or password")
     
+    # Generate the access token
+    access_token = create_access_token(data={"sub": str(db_user.id)})
+    
+    return {"access_token": access_token, "token_type": "bearer"}
+
     # Placeholder for token generation
-    return {"message": "Login successful!"}
+    # return {"message": "Login successful!"}
