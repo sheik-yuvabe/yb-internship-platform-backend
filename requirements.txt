@@ -2,3 +2,4 @@ fastapi[all]
 sqlmodel
 psycopg[binary]
 passlib[bcrypt]
+supabase

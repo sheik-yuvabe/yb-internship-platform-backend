@@ -1,63 +1,79 @@
-from fastapi import APIRouter, HTTPException, Depends
+import os
+from fastapi import APIRouter, HTTPException, Header
+from supabase import create_client, Client
+from typing import Dict, Annotated
+from uuid import UUID
+from pydantic import BaseModel, EmailStr
 from sqlmodel import Session
-from typing import Dict
-from passlib.context import CryptContext
-
-from .models import User  # Import our User model
 from .database import engine
-from .jwt import create_access_token # Import the new function
+from .jwt import create_access_token, verify_access_token
 
-# Create a password context for hashing
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+# Load environment variables
+SUPABASE_URL = os.environ.get("SUPABASE_URL")
+SUPABASE_KEY = os.environ.get("SUPABASE_KEY")
 
-# Utility functions for password hashing and verification
-def get_password_hash(password: str) -> str:
-    return pwd_context.hash(password)
+if not SUPABASE_URL or not SUPABASE_KEY:
+    raise ValueError("Supabase URL and Key must be set as environment variables.")
 
-def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return pwd_context.verify(plain_password, hashed_password)
+# Create a Supabase client instance
+supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
 router = APIRouter()
 
-# Dependency to get a database session
+# --- Pydantic Models for API Requests ---
+
+class UserAuth(BaseModel):
+    email: EmailStr
+    password: str
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str
+    user_id: UUID
+
+# --- FastAPI Dependencies ---
+
 def get_session():
     with Session(engine) as session:
         yield session
 
-@router.post("/auth/signup")
-def signup_user(user: User, session: Session = Depends(get_session)) -> Dict[str, str]:
-    # Check if a user with this email already exists
-    existing_user = session.query(User).filter(User.email == user.email).first()
-    if existing_user:
-        raise HTTPException(status_code=400, detail="Email already registered")
+def get_current_user_id(authorization: Annotated[str, Header()]) -> UUID:
+    credentials_exception = HTTPException(
+        status_code=401,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    # The header is in the format "Bearer <token>", so we split to get the token part
+    token = authorization.split(" ")[1]
+    user_id_str = verify_access_token(token, credentials_exception)
+    return UUID(user_id_str)
 
-    # Hash the password
-    user.hashed_password = get_password_hash(user.hashed_password)
-    
-    # Save the new user to the database
-    session.add(user)
-    session.commit()
-    session.refresh(user)
+# --- Authentication Endpoints ---
+
+@router.post("/auth/signup")
+def signup_user(user: UserAuth) -> Dict[str, str]:
+    try:
+        supabase.auth.sign_up({"email": user.email, "password": user.password})
+    except Exception as e:
+        raise HTTPException(status_code=400, detail="Error during user signup")
 
     return {"message": "User signup successful!"}
 
 
-@router.post("/auth/login")
-def login_user(user: User, session: Session = Depends(get_session)):
-    # Find the user by their email
-    db_user = session.query(User).filter(User.email == user.email).first()
-    
-    if not db_user:
-        raise HTTPException(status_code=400, detail="Incorrect email or password")
-    
-    # Verify the password
-    if not verify_password(user.hashed_password, db_user.hashed_password):
-        raise HTTPException(status_code=400, detail="Incorrect email or password")
-    
-    # Generate the access token
-    access_token = create_access_token(data={"sub": str(db_user.id)})
-    
-    return {"access_token": access_token, "token_type": "bearer"}
+@router.post("/auth/login", response_model=TokenResponse)
+def login_user(user: UserAuth) -> TokenResponse:
+    try:
+        response = supabase.auth.sign_in_with_password({"email": user.email, "password": user.password})
+        
+        if not response.user:
+            raise HTTPException(status_code=400, detail="Invalid email or password")
 
-    # Placeholder for token generation
-    # return {"message": "Login successful!"}
+        access_token = create_access_token(data={"sub": str(response.user.id)})
+        
+        return {
+            "access_token": access_token, 
+            "token_type": "bearer",
+            "user_id": response.user.id
+        }
+    except Exception as e:
+        raise HTTPException(status_code=400, detail="Invalid email or password")
